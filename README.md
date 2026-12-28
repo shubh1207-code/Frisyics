@@ -134,20 +134,6 @@ A useful contribution flow:
 
 If you want to build something from the roadmap and no issue exists yet, open an issue first so the approach can be discussed.
 
-## Issue labels worth adding
-
-For maintainers, these labels make the repository easier for new contributors to navigate:
-
-- `good first issue`
-- `help wanted`
-- `physics`
-- `exporter`
-- `platform`
-- `documentation`
-- `bug`
-- `enhancement`
-- `discussion`
-
 ## Design philosophy
 
 Frisyics should stay approachable even as the simulation system grows:
