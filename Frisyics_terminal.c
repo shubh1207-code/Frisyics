@@ -1,10 +1,10 @@
 /*
- * Physics Playground
- * A beginner-friendly C app: pick an object state (solid / air / water /
- * jelly), give structure + dimensions, then export the animation as a
- * Blender script, Python code, or JavaScript code.
+ * Frisyics — Terminal (console) version
+ * Physics playground for games & animations.
+ * Choose object state (solid / air / water / jelly), set dimensions,
+ * then export as Blender / Python / JavaScript animation.
  *
- * Build:  gcc physics_app.c -o physics_app.exe   (or run build.bat)
+ * Build:  gcc Frisyics_terminal.c -lm -o Frisyics_terminal.exe
  */
 
 #include <stdio.h>
@@ -15,41 +15,61 @@
 #include <sys/stat.h>
 #include <direct.h>
 
-/* ------------------------------------------------------------------ */
-/* Basic setup                                                         */
-/* ------------------------------------------------------------------ */
-
-#define FRAMES     240            /* total simulated frames            */
-#define DT         (1.0 / 60.0)    /* 60 fps                            */
-#define G          9.81           /* gravity m/s^2                     */
-#define MAXP       24             /* max points drawn per frame        */
+#define FRAMES     240
+#define DT         (1.0 / 60.0)
+#define G          9.81
+#define MAXP       24
 #define GROUND_Y   0.0
 #define WALL_L     -6.0
 #define WALL_R      6.0
 #define FPS        60
 
-typedef struct { double x, y; } Vec2;
-
 static double fx[FRAMES][MAXP], fy[FRAMES][MAXP];
-static int    fcount = 1;                 /* points per frame          */
+static int    fcount = 1;
 static char   stateName[32] = "solid";
 static int    stateId = 0;
 
-/* ------------------------------------------------------------------ */
-/* Beginner-friendly input helpers                                      */
-/* ------------------------------------------------------------------ */
+static double objRadius = 0.5;
+static int    shapeIsBox = 0;
+static double solidHw = 0.5, solidHh = 0.5;
+
+typedef struct {
+    double restitution;
+    double wallBounce;
+    double buoyancy;
+    double stiffness;
+    double damping;
+    double cohesion;
+    int    particles;
+} Preset;
+
+static Preset presetFor(int state)
+{
+    Preset p = {0};
+    switch (state) {
+        case 1: p.restitution = 0.80; p.wallBounce = 0.60; p.particles = 1; break;
+        case 2: p.restitution = 0.15; p.wallBounce = 0.50;
+                p.buoyancy = 1.20;    p.particles = 16; break;
+        case 3: p.restitution = 0.25; p.wallBounce = 0.50;
+                p.cohesion = 10.0;    p.particles = 16; break;
+        case 4: p.restitution = 0.35; p.wallBounce = 0.60;
+                p.stiffness = 60.0;   p.damping = 0.80; p.particles = 8; break;
+    }
+    return p;
+}
 
 static void clearBuf(void) { int c; while ((c = getchar()) != '\n' && c != EOF) {} }
 
-/* read a line, strip newline */
 static void readLine(char *buf, int size)
 {
-    if (!fgets(buf, size, stdin)) { buf[0] = '\0'; return; }
+    if (!fgets(buf, size, stdin)) {
+        printf("\nInput closed. Exiting.\n");
+        exit(0);
+    }
     size_t n = strlen(buf);
     while (n > 0 && (buf[n-1] == '\n' || buf[n-1] == '\r')) buf[--n] = '\0';
 }
 
-/* ask a double question with default; returns chosen value */
 static double askDouble(const char *question, double deflt)
 {
     char line[128];
@@ -94,54 +114,20 @@ static int menu(const char *title, const char *options[], int n, const char *ext
 static void banner(void)
 {
     printf("=====================================================\n");
-    printf("        PHYSICS PLAYGROUND  -  physics app in C\n");
+    printf("           FRISYICS  -  physics playground (C)\n");
     printf("=====================================================\n");
     printf("Simulate solid / air / water / jelly objects for games\n");
     printf("and animations, then export Blender, Python or JS code.\n");
 }
 
-/* ------------------------------------------------------------------ */
-/* State presets                                                       */
-/* ------------------------------------------------------------------ */
-
-typedef struct {
-    double restitution;   /* bounciness off the ground   */
-    double wallBounce;
-    double buoyancy;      /* upward accel for gas        */
-    double stiffness;     /* spring strength (jelly)     */
-    double damping;
-    double cohesion;      /* water particle stickiness   */
-    int    particles;
-} Preset;
-
-static Preset presetFor(int state)
-{
-    Preset p = {0};
-    switch (state) {
-        case 1: /* solid */
-            p.restitution = 0.80; p.wallBounce = 0.60; p.particles = 1; break;
-        case 2: /* air */
-            p.restitution = 0.15; p.wallBounce = 0.50;
-            p.buoyancy = 1.20;    p.particles = 16; break;
-        case 3: /* water */
-            p.restitution = 0.25; p.wallBounce = 0.50;
-            p.cohesion = 10.0;     p.particles = 16; break;
-        case 4: /* jelly */
-            p.restitution = 0.35; p.wallBounce = 0.60;
-            p.stiffness = 60.0;   p.damping = 0.80; p.particles = 8; break;
-    }
-    return p;
-}
-
-/* ------------------------------------------------------------------ */
-/* Simulations                                                         */
-/* ------------------------------------------------------------------ */
+/* ---------- simulations ---------- */
 
 static void simSolid(double radius, double halfw, double halfh, int shape,
                      double rest, double wallB)
 {
     double x = 0.0, y = 6.0, vx = 0.0, vy = 0.0;
     double r = (shape == 1) ? radius : (halfw > halfh ? halfw : halfh);
+    fcount = 1;
     for (int f = 0; f < FRAMES; f++) {
         vy -= G * DT;
         vx *= 0.995;
@@ -163,23 +149,24 @@ static void simAir(Preset p, double width, double height)
 {
     static double px[MAXP], py[MAXP], vx[MAXP], vy[MAXP];
     int n = p.particles; fcount = n;
+    double halfW = width * 0.5;
     for (int i = 0; i < n; i++) {
-        px[i] = -width/2 + (rand()/(double)RAND_MAX)*width;
-        py[i] = 6.0 + (rand()/(double)RAND_MAX)*2.0;
+        px[i] = -halfW + width * (0.08 + 0.84 * ((double)rand()/(double)RAND_MAX));
+        py[i] = height * (0.55 + 0.25 * ((double)rand()/(double)RAND_MAX));
         vx[i] = 0; vy[i] = 0;
     }
     for (int f = 0; f < FRAMES; f++) {
         double wind = 0.6 * sin(f * DT * 2.0);
         for (int i = 0; i < n; i++) {
             vy[i] += p.buoyancy * DT;
-            vx[i] += (wind + ((rand()/(double)RAND_MAX)-0.5)*0.4) * DT;
-            vy[i] += ((rand()/(double)RAND_MAX)-0.5)*0.2 * DT;
+            vx[i] += (wind + (((double)rand()/(double)RAND_MAX)-0.5)*0.4) * DT;
+            vy[i] += (((double)rand()/(double)RAND_MAX)-0.5)*0.2 * DT;
             vy[i] *= 0.998;
             px[i] += vx[i]*DT; py[i] += vy[i]*DT;
             if (py[i] < GROUND_Y) { py[i] = GROUND_Y; vy[i] = -vy[i]*p.restitution; vx[i]*=0.8; }
-            if (px[i] < WALL_L) { px[i] = WALL_L; vx[i] = -vx[i]*p.wallBounce; }
-            if (px[i] > WALL_R) { px[i] = WALL_R; vx[i] = -vx[i]*p.wallBounce; }
-            if (py[i] > 10.0) { py[i] = 10.0; vy[i] = 0; }
+            if (px[i] < -halfW) { px[i] = -halfW; vx[i] = -vx[i]*p.wallBounce; }
+            if (px[i] >  halfW) { px[i] =  halfW; vx[i] = -vx[i]*p.wallBounce; }
+            if (py[i] > height) { py[i] = height; vy[i] = 0; }
             fx[f][i] = px[i]; fy[f][i] = py[i];
         }
     }
@@ -190,14 +177,13 @@ static void simWater(Preset p, double radius)
     static double px[MAXP], py[MAXP], vx[MAXP], vy[MAXP];
     int n = p.particles; fcount = n;
     for (int i = 0; i < n; i++) {
-        double a = (rand()/(double)RAND_MAX)*2*3.14159;
-        double rr = radius * sqrt(rand()/(double)RAND_MAX);
+        double a = ((double)rand()/(double)RAND_MAX)*2*3.14159;
+        double rr = radius * sqrt((double)rand()/(double)RAND_MAX);
         px[i] = rr*cos(a); py[i] = 6.0 + rr*sin(a)*0.3;
         vx[i] = 0; vy[i] = 0;
     }
     for (int f = 0; f < FRAMES; f++) {
         for (int i = 0; i < n; i++) vy[i] -= G*DT;
-        /* cohesion: pull close neighbours together */
         for (int i = 0; i < n; i++)
             for (int j = i+1; j < n; j++) {
                 double dx = px[j]-px[i], dy = py[j]-py[i];
@@ -215,7 +201,7 @@ static void simWater(Preset p, double radius)
             if (py[i] < GROUND_Y) {
                 py[i] = GROUND_Y; vy[i] = -vy[i]*p.restitution;
                 vx[i] *= 0.85;
-                if (fabs(vy[i]) < 0.5) { vy[i] = 0; }
+                if (fabs(vy[i]) < 0.5) vy[i] = 0;
             }
             if (px[i] < WALL_L) { px[i] = WALL_L; vx[i] = -vx[i]*p.wallBounce; }
             if (px[i] > WALL_R) { px[i] = WALL_R; vx[i] = -vx[i]*p.wallBounce; }
@@ -226,9 +212,9 @@ static void simWater(Preset p, double radius)
 
 static void simJelly(Preset p, double radius)
 {
-    int n = p.particles + 1;           /* center + ring nodes */
-    fcount = n;
     static double px[MAXP], py[MAXP], vx[MAXP], vy[MAXP];
+    int n = p.particles + 1;
+    fcount = n;
     double cx = 0.0, cy = 6.0;
     for (int i = 0; i < p.particles; i++) {
         double a = i * 2*3.14159 / p.particles;
@@ -250,7 +236,6 @@ static void simJelly(Preset p, double radius)
         }
         vx[p.particles] += fcx*DT*0.5;
         vy[p.particles] += fcy*DT*0.5 - G*DT;
-        /* ring-to-ring springs */
         for (int i = 0; i < p.particles; i++) {
             int j = (i+1) % p.particles;
             double dx = px[j]-px[i], dy = py[j]-py[i];
@@ -277,13 +262,7 @@ static void simJelly(Preset p, double radius)
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* Exporters                                                           */
-/* ------------------------------------------------------------------ */
-
-static double objRadius = 0.5;   /* solid object size, for Blender    */
-static int    shapeIsBox = 0;
-static double solidHw = 0.5, solidHh = 0.5;
+/* ---------- exporters ---------- */
 
 static void writeFramesPython(FILE *f)
 {
@@ -298,19 +277,19 @@ static void writeFramesPython(FILE *f)
     fprintf(f, "]\n");
 }
 
-static void exportBlender(const char *folder)
+static int exportBlender(const char *folder)
 {
     char path[256];
     snprintf(path, sizeof path, "%s/blender_animation.py", folder);
     FILE *f = fopen(path, "w");
-    if (!f) { printf("  Could not open %s for writing.\n", path); return; }
+    if (!f) return 0;
     fprintf(f,
-"# Physics Playground export - animation for Blender\n"
+"# Frisyics export - animation for Blender\n"
 "# HOW TO USE: open Blender -> Scripting tab -> New -> paste -> Run Script\n"
 "# Then press SPACE in the viewport to play the animation.\n"
 "import bpy\n\n");
-    fprintf(f, "POINTS_PER_FRAME = %d\nFPS = %d\n", fcount, FPS);
-    fprintf(f, "STATE = '%s'\n\n", stateName);
+    fprintf(f, "POINTS_PER_FRAME = %d\nFPS = %d\nSTATE = '%s'\nBOX_SHAPE = %d\n",
+            fcount, FPS, stateName, shapeIsBox);
     writeFramesPython(f);
     fprintf(f, "\nscene = bpy.context.scene\n");
     fprintf(f, "scene.frame_start = 1\nscene.frame_end = %d\n", FRAMES);
@@ -320,36 +299,35 @@ static void exportBlender(const char *folder)
 "    if obj.name.startswith(\"HF_\"):\n"
 "        bpy.data.objects.remove(obj)\n\n");
     fprintf(f,
-"radius = 0.12\n"
-"if STATE == 'solid':\n"
-"    radius = %.3f\n\n", objRadius);
+"radius = %.3f\n"
+"hw = %.3f\n"
+"hh = %.3f\n\n", objRadius, solidHw, solidHh);
     fprintf(f,
 "for p in range(POINTS_PER_FRAME):\n"
 "    if STATE == 'solid' and BOX_SHAPE:\n"
 "        bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, 0))\n"
+"        obj = bpy.context.active_object\n"
+"        obj.dimensions = (hw*2, hh*2, hh*2)\n"
 "    else:\n"
 "        bpy.ops.mesh.primitive_uv_sphere_add(radius=radius, location=(0, 0, 0))\n"
-"    obj = bpy.context.active_object\n"
-"    if STATE == 'solid' and BOX_SHAPE:\n"
-"        obj.dimensions = (%.3f, %.3f, %.3f)\n"
+"        obj = bpy.context.active_object\n"
 "    obj.name = \"HF_pt_%%02d\" %% p\n"
 "    for f, pts in enumerate(FRAMES):\n"
 "        x, y = pts[p][0], pts[p][1]\n"
 "        obj.location = (x, 0.0, y)\n"
-"        obj.keyframe_insert(data_path=\"location\", frame=f + 1)\n",
-        solidHw*2, solidHh*2, solidHh*2);
-    fclose(f);
-    printf("  Saved: %s\n", path);
+"        obj.keyframe_insert(data_path=\"location\", frame=f + 1)\n");
+    int ok = !ferror(f);
+    return (fclose(f) == 0) && ok;
 }
 
-static void exportPython(const char *folder)
+static int exportPython(const char *folder)
 {
     char path[256];
     snprintf(path, sizeof path, "%s/animation_python.py", folder);
     FILE *f = fopen(path, "w");
-    if (!f) { printf("  Could not open %s for writing.\n", path); return; }
+    if (!f) return 0;
     fprintf(f,
-"# Physics Playground export - Python animation (tkinter, no installs)\n"
+"# Frisyics export - Python animation (tkinter, no installs)\n"
 "# Run with:  python animation_python.py\n"
 "import tkinter as tk\n\n");
     fprintf(f, "POINTS_PER_FRAME = %d\nFPS = %d\nSTATE = '%s'\nBOX_SHAPE = %d\n",
@@ -358,7 +336,7 @@ static void exportPython(const char *folder)
     fprintf(f,
 "\nW, H = 800, 600\n"
 "root = tk.Tk()\n"
-"root.title('Physics Playground - %%s' %% STATE)\n"
+"root.title('Frisyics - %%s' %% STATE)\n"
 "canvas = tk.Canvas(root, width=W, height=H, bg='black')\n"
 "canvas.pack()\n"
 "ground = canvas.create_line(40, H-40, W-40, H-40, fill='gray40', width=3)\n"
@@ -380,18 +358,18 @@ static void exportPython(const char *folder)
 "    root.after(1000//FPS, step)\n"
 "step()\n"
 "root.mainloop()\n");
-    fclose(f);
-    printf("  Saved: %s\n", path);
+    int ok = !ferror(f);
+    return (fclose(f) == 0) && ok;
 }
 
-static void exportJS(const char *folder)
+static int exportJS(const char *folder)
 {
     char path[256];
     snprintf(path, sizeof path, "%s/animation_js.html", folder);
     FILE *f = fopen(path, "w");
-    if (!f) { printf("  Could not open %s for writing.\n", path); return; }
+    if (!f) return 0;
     fprintf(f, "<!DOCTYPE html><html><head><meta charset='utf-8'>");
-    fprintf(f, "<title>Physics Playground</title>");
+    fprintf(f, "<title>Frisyics</title>");
     fprintf(f, "<style>body{margin:0;background:#111;color:#eee;font-family:sans-serif}");
     fprintf(f, "canvas{display:block;margin:40px auto;background:#000}</style></head><body>\n");
     fprintf(f, "<canvas id='c' width='800' height='600'></canvas>\n<script>\n");
@@ -424,13 +402,9 @@ static void exportJS(const char *folder)
 "  idx++; if (idx >= FRAMES.length) idx = 0;\n"
 "  setTimeout(frame, 1000/FPS);\n"
 "}\nframe();\n</script></body></html>\n");
-    fclose(f);
-    printf("  Saved: %s\n", path);
+    int ok = !ferror(f);
+    return (fclose(f) == 0) && ok;
 }
-
-/* ------------------------------------------------------------------ */
-/* Wizard                                                              */
-/* ------------------------------------------------------------------ */
 
 static const char *stateDesc(int s)
 {
@@ -459,11 +433,10 @@ int main(void)
             printf("4. Export the result as a Blender script, Python code or\n");
             printf("   JavaScript code - open it and watch the animation.\n");
             printf("\nPress Enter to continue.");
-            clearBuf(); getchar(); clearBuf();
+            clearBuf();
             continue;
         }
 
-        /* ---- step 1: state ---- */
         const char *stOpts[] = {
             "Solid (rigid) - hard object, bounces",
             "Air (gas) - light puff, rises and spreads",
@@ -484,7 +457,6 @@ int main(void)
         fcount = (st == 1) ? 1 : p.particles;
         if (st == 4) fcount = p.particles + 1;
 
-        /* ---- step 2: structure + dimensions ---- */
         double radius = 0.5, width = 2.0, height = 2.0, mass = 1.0;
         shapeIsBox = 0; objRadius = 0.5; solidHw = 0.5; solidHh = 0.5;
 
@@ -527,7 +499,6 @@ int main(void)
             printf("  Jelly blob radius %.2f m, %d nodes\n", radius, p.particles);
         }
 
-        /* ---- step 3: simulate ---- */
         printf("\nSTEP 3 - Simulating %d frames (4 seconds)...\n", FRAMES);
         if (st == 1) simSolid(radius, solidHw, solidHh, shapeIsBox ? 2 : 1,
                               p.restitution, p.wallBounce);
@@ -536,7 +507,6 @@ int main(void)
         else simJelly(p, radius);
         printf("  Done.\n");
 
-        /* ---- step 4: export ---- */
         _mkdir("exports");
         const char *exOpts[] = {
             "Animation for Blender (Blender script)",
@@ -545,11 +515,11 @@ int main(void)
             "All three"
         };
         int ex = menu("STEP 4 - How do you want your result?", exOpts, 4, NULL);
-        if (ex == 1 || ex == 4) exportBlender("exports");
-        if (ex == 2 || ex == 4) exportPython("exports");
-        if (ex == 3 || ex == 4) exportJS("exports");
-        printf("\nFiles are in the exports/ folder.\n");
+        int ok = 1;
+        if (ex == 1 || ex == 4) ok &= exportBlender("exports");
+        if (ex == 2 || ex == 4) ok &= exportPython("exports");
+        if (ex == 3 || ex == 4) ok &= exportJS("exports");
+        if (ok) printf("\nFiles are in the exports/ folder.\n");
+        else    printf("\nSome files could not be written. Check that the exports/ folder is writable.\n");
     }
 }
-
-
