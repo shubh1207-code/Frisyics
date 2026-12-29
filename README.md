@@ -8,6 +8,8 @@
 
 Frisyics is an open-source C project that turns a few simple choices — a physics preset, dimensions, and export format — into ready-to-use animation output for **Blender, Python, and the web**.
 
+**Live site:** [frisyics.netlify.app](https://frisyics.netlify.app/)
+
 > The project is early. That is intentional: there is plenty of room for contributors to add physics, platforms, exporters, tooling, and better simulation techniques.
 
 ## What it does
